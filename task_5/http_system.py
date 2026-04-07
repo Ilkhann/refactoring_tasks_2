@@ -1,14 +1,18 @@
 # http_system.py
+from abc import ABC, abstractmethod
 
-# --- ИЗМЕНЕННАЯ ЧАСТЬ (ПАТТЕРН BUILDER) ---
+# ==========================================
+# ЧАСТЬ 1: BUILDER ДЛЯ HTTP ЗАПРОСОВ
+# ==========================================
 
 class HttpRequest:
-    # Теперь конструктор принимает только уже готовый набор данных
+    """Объект запроса, создаваемый только через Builder"""
     def __init__(self, **kwargs):
         for key, value in kwargs.items():
             setattr(self, key, value)
 
 class HttpRequestBuilder:
+    """Builder с fluent interface и валидацией"""
     def __init__(self, url):
         self._config = {
             'url': url, 'method': 'GET', 'headers': {}, 'body': None,
@@ -29,9 +33,11 @@ class HttpRequestBuilder:
         self._config['auth_token'] = token
         return self
 
-    # (Остальные методы настройки для краткости опущены, но суть та же)
+    def with_compression(self, compression_type):
+        self._config['compression'] = compression_type
+        return self
 
-    def build(self):
+    def build(self) -> HttpRequest:
         # ВАЛИДАЦИЯ на этапе сборки
         if self._config['method'] in ['POST', 'PUT', 'PATCH'] and not self._config['body']:
             raise ValueError(f"Body is required for method {self._config['method']}")
@@ -41,21 +47,99 @@ class HttpRequestBuilder:
         return HttpRequest(**self._config)
 
 
-# --- СТАРАЯ ЧАСТЬ (ОСТАЕТСЯ ДО ШАГА 3) ---
+# ==========================================
+# ЧАСТЬ 2: ЗАГЛУШКА ДЛЯ СЕТИ
+# ==========================================
 
-# Заглушки для имитации работы сети
-def send_http(req): return f"Response from {req.url}"
-def log_middleware(res): return f"Logged[{res}]"
-def auth_middleware(res): return f"Auth[{res}]"
-def cache_middleware(res): return f"Cached[{res}]"
-def retry_middleware(res): return f"Retry[{res}]"
-def compress_middleware(res): return f"Compressed[{res}]"
+def send_http(req: HttpRequest) -> str:
+    """Имитация реальной отправки HTTP-запроса"""
+    return f"Response from {req.url}"
 
-def execute_request(req, middleware_flags):
-    result = send_http(req)
-    if middleware_flags & 0x01: result = log_middleware(result)
-    if middleware_flags & 0x02: result = auth_middleware(result)
-    if middleware_flags & 0x04: result = cache_middleware(result)
-    if middleware_flags & 0x08: result = retry_middleware(result)
-    if middleware_flags & 0x10: result = compress_middleware(result)
-    return result
+
+# ==========================================
+# ЧАСТЬ 3: DECORATOR И NULL OBJECT ДЛЯ MIDDLEWARE
+# ==========================================
+
+class Handler(ABC):
+    """Базовый интерфейс для обработки запросов"""
+    @abstractmethod
+    def handle(self, req: HttpRequest) -> str:
+        pass
+
+class BaseRequestExecutor(Handler):
+    """
+    Паттерн Null Object. 
+    Базовое выполнение запроса, стоит в самом конце цепочки.
+    Избавляет нас от необходимости писать проверки вида 'if next is not None'.
+    """
+    def handle(self, req: HttpRequest) -> str:
+        return send_http(req)
+
+class MiddlewareDecorator(Handler):
+    """Базовый класс декоратора для Middleware"""
+    def __init__(self, next_handler: Handler):
+        self._next = next_handler # Ссылка на следующий слой (оборачиваем его)
+
+    def handle(self, req: HttpRequest) -> str:
+        # По умолчанию просто передаем управление дальше
+        return self._next.handle(req)
+
+# Конкретные декораторы (замена битовым флагам)
+
+class LogMiddleware(MiddlewareDecorator):
+    def handle(self, req: HttpRequest) -> str:
+        # Логика до или после следующего обработчика
+        result = super().handle(req)
+        return f"Logged[{result}]"
+
+class AuthMiddleware(MiddlewareDecorator):
+    def handle(self, req: HttpRequest) -> str:
+        if not getattr(req, 'auth_token', None):
+            return "401 Unauthorized"
+        result = super().handle(req)
+        return f"Auth[{result}]"
+
+class CacheMiddleware(MiddlewareDecorator):
+    def handle(self, req: HttpRequest) -> str:
+        result = super().handle(req)
+        return f"Cached[{result}]"
+
+class RetryMiddleware(MiddlewareDecorator):
+    def handle(self, req: HttpRequest) -> str:
+        result = super().handle(req)
+        return f"Retry[{result}]"
+
+class CompressMiddleware(MiddlewareDecorator):
+    def handle(self, req: HttpRequest) -> str:
+        result = super().handle(req)
+        return f"Compressed[{result}]"
+
+
+# ==========================================
+# ПРИМЕР ИСПОЛЬЗОВАНИЯ (ДЛЯ ПРОВЕРКИ)
+# ==========================================
+if __name__ == "__main__":
+    # 1. Строим запрос с помощью Builder
+    try:
+        request = (HttpRequestBuilder("https://api.github.com/data")
+                   .with_method("POST")
+                   .with_body("{'key': 'value'}")
+                   .with_auth("secret-token")
+                   .build())
+    except ValueError as e:
+        print(f"Validation error: {e}")
+        exit()
+
+    # 2. Динамически собираем цепочку Middleware (Паттерн Decorator)
+    # Порядок выполнения: Log -> Auth -> Compress -> BaseExecutor -> send_http
+    executor_chain = LogMiddleware(
+        AuthMiddleware(
+            CompressMiddleware(
+                BaseRequestExecutor()
+            )
+        )
+    )
+
+    # 3. Выполняем
+    final_result = executor_chain.handle(request)
+    print("Execution Result:", final_result)
