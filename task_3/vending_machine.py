@@ -114,3 +114,18 @@ class OutOfStockState(State):
     def refill(self, machine, amount):
         print("Refilled!")
         machine.set_state(IdleState())
+
+# --- 4. НОВОЕ СОСТОЯНИЕ (Демонстрация OCP) ---
+class MaintenanceMode(State):
+    def insert_coin(self, machine, amount):
+        print("Machine is under maintenance. Returning coin.")
+        
+    def select_product(self, machine, product_id):
+        print("Machine is under maintenance.")
+        
+    def cancel(self, machine):
+        print("Machine is under maintenance.")
+        
+    def refill(self, machine, amount):
+        print("Maintenance complete. Ready to work.")
+        machine.set_state(IdleState())
